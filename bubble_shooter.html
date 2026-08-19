@@ -1,0 +1,351 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Bubble Shooter</title>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    min-height: 100vh;
+    display: grid;
+    place-items: center;
+    background: radial-gradient(circle at top, #263b72, #0d1328 70%);
+    font-family: Arial, sans-serif;
+    color: white;
+  }
+  .game {
+    width: min(94vw, 520px);
+    text-align: center;
+  }
+  h1 { margin: 8px 0 12px; }
+  .topbar {
+    display: flex;
+    justify-content: space-between;
+    gap: 10px;
+    margin-bottom: 10px;
+    font-weight: bold;
+  }
+  .panel {
+    background: rgba(255,255,255,.1);
+    border: 1px solid rgba(255,255,255,.2);
+    border-radius: 14px;
+    padding: 10px 14px;
+    flex: 1;
+  }
+  canvas {
+    width: 100%;
+    aspect-ratio: 520 / 700;
+    display: block;
+    background: linear-gradient(#101b3a, #081025);
+    border-radius: 18px;
+    box-shadow: 0 15px 40px rgba(0,0,0,.35);
+    touch-action: none;
+    cursor: crosshair;
+  }
+  button {
+    margin-top: 12px;
+    border: 0;
+    border-radius: 10px;
+    padding: 11px 20px;
+    background: #fff;
+    color: #182342;
+    font-weight: bold;
+    cursor: pointer;
+  }
+  button:hover { transform: translateY(-1px); }
+  .hint { opacity: .8; font-size: 13px; margin-top: 8px; }
+</style>
+</head>
+<body>
+<div class="game">
+  <h1>🫧 Bubble Shooter</h1>
+  <div class="topbar">
+    <div class="panel">Skor: <span id="score">0</span></div>
+    <div class="panel">Combo: <span id="combo">0</span></div>
+    <div class="panel">Tembakan: <span id="shots">0</span></div>
+  </div>
+  <canvas id="game" width="520" height="700"></canvas>
+  <button id="restart">Mulai Ulang</button>
+  <div class="hint">Arahkan mouse/jari lalu klik untuk menembak.</div>
+</div>
+
+<script>
+const canvas = document.getElementById("game");
+const ctx = canvas.getContext("2d");
+const scoreEl = document.getElementById("score");
+const comboEl = document.getElementById("combo");
+const shotsEl = document.getElementById("shots");
+const restartBtn = document.getElementById("restart");
+
+const W = canvas.width, H = canvas.height;
+const R = 18;
+const GAP = 2;
+const DX = R * 2 + GAP;
+const DY = Math.sqrt(3) * R;
+const TOP = 35;
+const COLORS = ["#ff4f6d", "#4da6ff", "#ffd84d", "#62e67d", "#b86cff"];
+
+let grid, shooter, nextColor, score, combo, shots, gameOver, aimX, aimY;
+let moving = null;
+let lastTime = 0;
+
+function colsAt(row) { return Math.floor(W / DX); }
+
+function cellX(row, col) {
+  return R + col * DX + (row % 2 ? DX / 2 : 0);
+}
+function cellY(row) { return TOP + R + row * DY; }
+
+function makeBubble(color) { return { color, row: -1, col: -1 }; }
+
+function randomColor() {
+  return COLORS[Math.floor(Math.random() * COLORS.length)];
+}
+
+function reset() {
+  grid = [];
+  for (let r = 0; r < 8; r++) {
+    grid[r] = [];
+    for (let c = 0; c < colsAt(r); c++) {
+      grid[r][c] = Math.random() < 0.78 ? makeBubble(randomColor()) : null;
+      if (grid[r][c]) {
+        grid[r][c].row = r;
+        grid[r][c].col = c;
+      }
+    }
+  }
+  score = 0; combo = 0; shots = 0; gameOver = false;
+  nextColor = randomColor();
+  shooter = { x: W/2, y: H-48, color: randomColor() };
+  aimX = W/2; aimY = 100;
+  moving = null;
+  updateUI();
+}
+
+function updateUI() {
+  scoreEl.textContent = score;
+  comboEl.textContent = combo;
+  shotsEl.textContent = shots;
+}
+
+function drawBubble(x, y, color, radius=R) {
+  const g = ctx.createRadialGradient(x-6, y-7, 2, x, y, radius);
+  g.addColorStop(0, "#fff");
+  g.addColorStop(.18, color);
+  g.addColorStop(1, shade(color, -35));
+  ctx.fillStyle = g;
+  ctx.beginPath();
+  ctx.arc(x, y, radius, 0, Math.PI*2);
+  ctx.fill();
+  ctx.strokeStyle = "rgba(255,255,255,.35)";
+  ctx.stroke();
+}
+
+function shade(hex, amount) {
+  const n = parseInt(hex.slice(1), 16);
+  let r = Math.max(0, Math.min(255, (n >> 16) + amount));
+  let g = Math.max(0, Math.min(255, ((n >> 8)&255) + amount));
+  let b = Math.max(0, Math.min(255, (n&255) + amount));
+  return `rgb(${r},${g},${b})`;
+}
+
+function draw() {
+  ctx.clearRect(0,0,W,H);
+
+  // ceiling
+  ctx.fillStyle = "rgba(255,255,255,.08)";
+  ctx.fillRect(0, TOP-4, W, 3);
+
+  // bubbles
+  for (let r=0; r<grid.length; r++) {
+    for (let c=0; c<grid[r].length; c++) {
+      const b = grid[r][c];
+      if (b) drawBubble(cellX(r,c), cellY(r), b.color);
+    }
+  }
+
+  // aim line
+  if (!moving && !gameOver) {
+    const dx = aimX - shooter.x, dy = aimY - shooter.y;
+    const len = Math.hypot(dx,dy) || 1;
+    const ux = dx/len, uy = dy/len;
+    ctx.setLineDash([7,8]);
+    ctx.strokeStyle = "rgba(255,255,255,.35)";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(shooter.x, shooter.y);
+    ctx.lineTo(shooter.x + ux*420, shooter.y + uy*420);
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+
+  drawBubble(shooter.x, shooter.y, shooter.color, R+1);
+  ctx.fillStyle = "#fff";
+  ctx.font = "bold 14px Arial";
+  ctx.textAlign = "center";
+  ctx.fillText("NEXT", W/2, H-92);
+  drawBubble(W/2, H-70, nextColor, 13);
+
+  if (moving) drawBubble(moving.x, moving.y, moving.color);
+
+  if (gameOver) {
+    ctx.fillStyle = "rgba(0,0,0,.65)";
+    ctx.fillRect(0,0,W,H);
+    ctx.fillStyle = "#fff";
+    ctx.font = "bold 42px Arial";
+    ctx.fillText("GAME OVER", W/2, H/2-15);
+    ctx.font = "20px Arial";
+    ctx.fillText("Skor: " + score, W/2, H/2+25);
+  }
+}
+
+function neighbors(r,c) {
+  const odd = r % 2;
+  const dirs = odd
+    ? [[-1,0],[-1,1],[0,-1],[0,1],[1,0],[1,1]]
+    : [[-1,-1],[-1,0],[0,-1],[0,1],[1,-1],[1,0]];
+  return dirs.map(([dr,dc])=>[r+dr,c+dc])
+    .filter(([rr,cc]) => rr>=0 && rr<grid.length && cc>=0 && cc<colsAt(rr));
+}
+
+function findCluster(r,c) {
+  const target = grid[r][c]?.color;
+  if (!target) return [];
+  const seen = new Set(), stack = [[r,c]], out = [];
+  while (stack.length) {
+    const [rr,cc] = stack.pop(), key = rr+","+cc;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const b = grid[rr]?.[cc];
+    if (!b || b.color !== target) continue;
+    out.push([rr,cc]);
+    neighbors(rr,cc).forEach(n=>stack.push(n));
+  }
+  return out;
+}
+
+function floatingBubbles() {
+  const connected = new Set(), stack = [];
+  for (let c=0;c<colsAt(0);c++) if (grid[0][c]) stack.push([0,c]);
+  while(stack.length) {
+    const [r,c]=stack.pop(), key=r+","+c;
+    if(connected.has(key) || !grid[r]?.[c]) continue;
+    connected.add(key);
+    neighbors(r,c).forEach(n=>stack.push(n));
+  }
+  const falling=[];
+  for(let r=0;r<grid.length;r++)
+    for(let c=0;c<colsAt(r);c++)
+      if(grid[r][c] && !connected.has(r+","+c)) falling.push([r,c]);
+  return falling;
+}
+
+function placeMoving() {
+  let best = null, bestD = Infinity;
+  for(let r=0;r<grid.length;r++) {
+    for(let c=0;c<colsAt(r);c++) {
+      if(grid[r][c]) continue;
+      const d = Math.hypot(moving.x-cellX(r,c), moving.y-cellY(r));
+      if(d < bestD) { bestD=d; best=[r,c]; }
+    }
+  }
+  if(!best) { gameOver=true; return; }
+  const [r,c]=best;
+  grid[r][c]=makeBubble(moving.color);
+  grid[r][c].row=r; grid[r][c].col=c;
+
+  const cluster=findCluster(r,c);
+  if(cluster.length >= 3) {
+    cluster.forEach(([rr,cc])=>grid[rr][cc]=null);
+    const fall=floatingBubbles();
+    fall.forEach(([rr,cc])=>grid[rr][cc]=null);
+    const removed=cluster.length+fall.length;
+    combo++;
+    score += removed*10 + (cluster.length-2)*15 + fall.length*20;
+  } else combo=0;
+
+  shots++;
+  shooter.color=nextColor;
+  nextColor=randomColor();
+
+  // Add a new row after 6 non-clearing shots.
+  if(shots % 6 === 0 && combo === 0) addRow();
+
+  if (grid.some((row,r)=>row.some(b=>b && cellY(r)>H-125))) gameOver=true;
+  updateUI();
+}
+
+function addRow() {
+  grid.unshift(Array.from({length:colsAt(0)},()=>makeBubble(randomColor())));
+  for(let r=0;r<grid.length;r++)
+    for(let c=0;c<colsAt(r);c++)
+      if(grid[r][c]) { grid[r][c].row=r; grid[r][c].col=c; }
+}
+
+function shoot() {
+  if(moving || gameOver) return;
+  let dx=aimX-shooter.x, dy=aimY-shooter.y;
+  if(dy > -20) dy=-20;
+  const len=Math.hypot(dx,dy)||1;
+  moving={
+    x: shooter.x, y: shooter.y,
+    vx: dx/len*520, vy: dy/len*520,
+    color: shooter.color
+  };
+}
+
+function update(dt) {
+  if(!moving) return;
+  moving.x += moving.vx*dt;
+  moving.y += moving.vy*dt;
+
+  if(moving.x<R){ moving.x=R; moving.vx*=-1; }
+  if(moving.x>W-R){ moving.x=W-R; moving.vx*=-1; }
+
+  // Collision with bubbles / ceiling
+  if(moving.y <= TOP+R) {
+    moving.y=TOP+R;
+    placeMoving();
+    moving=null;
+    return;
+  }
+
+  outer:
+  for(let r=0;r<grid.length;r++) for(let c=0;c<colsAt(r);c++){
+    const b=grid[r][c];
+    if(b && Math.hypot(moving.x-cellX(r,c),moving.y-cellY(r)) < R*2-2) {
+      placeMoving();
+      moving=null;
+      break outer;
+    }
+  }
+}
+
+function pointerPos(e) {
+  const rect=canvas.getBoundingClientRect();
+  const p=e.touches ? e.touches[0] : e;
+  aimX=(p.clientX-rect.left)*W/rect.width;
+  aimY=(p.clientY-rect.top)*H/rect.height;
+}
+
+canvas.addEventListener("mousemove", pointerPos);
+canvas.addEventListener("click", ()=>shoot());
+canvas.addEventListener("touchmove", e=>{e.preventDefault(); pointerPos(e);},{passive:false});
+canvas.addEventListener("touchend", e=>{e.preventDefault(); shoot();},{passive:false});
+restartBtn.addEventListener("click", reset);
+
+function loop(t) {
+  const dt=Math.min((t-lastTime)/1000, .033);
+  lastTime=t;
+  update(dt);
+  draw();
+  requestAnimationFrame(loop);
+}
+
+reset();
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
